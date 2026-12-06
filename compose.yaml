@@ -1,0 +1,98 @@
+# Profiles:
+#   local  Postgres only (passwordless). Run the API on the host with uv.
+#            docker compose --profile local up -d
+#   dev    Postgres (passwordless) + migrations + API with hot reload.
+#            docker compose --profile dev up --watch
+#   prod   Migrations + API. Add the `db` profile to also run the bundled
+#          Postgres, or leave it off and point DOCKER_DATABASE_URL at an
+#          external database.
+#            docker compose --profile prod --profile db up -d --build
+#            docker compose --profile prod up -d --build
+# Profiles can also be set in .env with COMPOSE_PROFILES (e.g. prod,db).
+
+x-app: &app
+  build: .
+  image: ${APP_IMAGE:-fastapi-starter:latest}
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    # Overrides DATABASE_URL from .env, which points at localhost for host runs.
+    # Special characters in the password must be URL-encoded.
+    DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-}@db:5432/${POSTGRES_DB:-app}}
+
+services:
+  db:
+    image: postgres:18-alpine
+    profiles: [local, dev, db]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      # Passwordless by default. In prod set POSTGRES_HOST_AUTH_METHOD=scram-sha-256
+      # and POSTGRES_PASSWORD. Only applied when the volume is first initialised.
+      POSTGRES_HOST_AUTH_METHOD: ${POSTGRES_HOST_AUTH_METHOD:-trust}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    <<: *app
+    profiles: [dev, prod]
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
+  api-dev:
+    <<: *app
+    profiles: [dev]
+    command: ["fastapi", "dev", "main.py", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /app/src
+        - action: sync
+          path: ./migrations
+          target: /app/migrations
+        - action: sync
+          path: ./main.py
+          target: /app/main.py
+        - action: rebuild
+          path: ./pyproject.toml
+        - action: rebuild
+          path: ./uv.lock
+
+  api:
+    <<: *app
+    profiles: [prod]
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  pgdata:
