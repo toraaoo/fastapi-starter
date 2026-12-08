@@ -819,6 +819,52 @@ def apply_schema_changes(
         logger.info("✓ Schema is up to date")
 
 
+def attach_audit_triggers(
+    connection,
+    target_metadata: MetaData,
+    logger: logging.Logger | None = None,
+) -> list[str]:
+    """
+    Attach the audit triggers to every audited table that lacks them, as
+    ``migrations/env.py`` does after an Alembic upgrade.
+
+    Runs ``app.core.audit.schema.ensure_audit_triggers`` on the given
+    connection, so it shares the caller's transaction. Idempotent; skips
+    non-PostgreSQL databases and projects without the audit module.
+
+    Args:
+        connection: SQLAlchemy connection (sync).
+        target_metadata: Target schema metadata.
+        logger: Optional logger instance.
+
+    Returns:
+        The tables a trigger was attached to.
+    """
+    if logger is None:
+        logger = logging.getLogger(__name__)
+
+    if connection.dialect.name != "postgresql":
+        return []
+
+    try:
+        from app.core.audit.schema import ensure_audit_triggers
+    except ModuleNotFoundError as exc:
+        if exc.name not in {
+            "app",
+            "app.core",
+            "app.core.audit",
+            "app.core.audit.schema",
+        }:
+            raise
+        logger.debug("Audit module not found; skipping audit triggers")
+        return []
+
+    attached = ensure_audit_triggers(connection, target_metadata.tables)
+    if attached:
+        logger.info("Audit trigger attached to: %s", ", ".join(attached))
+    return attached
+
+
 def drop_all_objects(connection) -> None:
     """
     Drop all tables and schema objects from the database.
@@ -849,8 +895,12 @@ def truncate_all_tables(connection) -> None:
     """
     dialect_name = connection.dialect.name
     inspector_obj = inspect(connection)
-    # Kept: the migration state, and the audit log, which is append-only (its
-    # guard trigger refuses TRUNCATE) and records this reset.
+    # Kept: the migration state, and the audit log, which records this reset
+    # through the audit_truncate triggers. audit_logs is append-only: its
+    # audit_logs_no_truncate trigger would refuse a TRUNCATE here (nothing
+    # references it by foreign key, so CASCADE never reaches it). Clearing it
+    # on purpose means setting <slug>.audit_off to 'on' for that transaction,
+    # which also turns off the audit triggers, so the reset is then unrecorded.
     tables = [
         table
         for table in inspector_obj.get_table_names()

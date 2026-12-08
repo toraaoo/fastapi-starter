@@ -6,6 +6,7 @@ from fastapi.params import Depends
 from sqlalchemy import ColumnElement, Executable, func
 from sqlalchemy.engine import Result
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession
 from sqlalchemy.orm import selectinload, Load
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -188,8 +189,8 @@ class Repository[T](AppObject):
             if options:
                 query = query.options(*options)
 
-            result = await self.session.execute(query)
-            return result.scalars().first()
+            result = await self.session.exec(query)
+            return result.first()
         except SQLAlchemyError as e:
             logger.error(
                 f"Error retrieving {self.model.__name__} with id {id}: {str(e)}"
@@ -268,8 +269,8 @@ class Repository[T](AppObject):
             if options:
                 query = query.options(*options)
 
-            result = await self.session.execute(query)
-            return cast(Optional[T], result.scalars().first())
+            result = await self.session.exec(query)
+            return cast(Optional[T], result.first())
         except SQLAlchemyError as e:
             logger.error(
                 f"Error retrieving first {self.model.__name__} entity: {str(e)}"
@@ -490,8 +491,8 @@ class Repository[T](AppObject):
             }
             query = select(func.count()).select_from(self.model)
             query = self._apply_filters(query, q=q, **filters_without_sorting)
-            result = await self.session.execute(query)
-            return result.scalar_one()
+            result = await self.session.exec(query)
+            return result.one()
         except SQLAlchemyError as e:
             logger.error(f"Error counting {self.model.__name__} entities: {str(e)}")
             raise DatabaseError(f"Error counting {self.model.__name__} entities") from e
@@ -612,7 +613,10 @@ class Repository[T](AppObject):
         """
 
         try:
-            return await self.session.execute(statement)
+            # Not ``session.exec``: it unwraps single-entity SQLModel selects
+            # into scalars. SQLAlchemy's own method keeps the ``Result``
+            # contract without SQLModel's ``execute`` deprecation warning.
+            return await SAAsyncSession.execute(self.session, statement)
         except SQLAlchemyError as e:
             logger.error(f"Error executing statement: {str(e)}")
             raise DatabaseError("Error executing statement") from e
@@ -657,8 +661,8 @@ class Repository[T](AppObject):
             if options:
                 query = query.options(*options)
 
-            result = await self.session.execute(query)
-            return result.scalars().first()
+            result = await self.session.exec(query)
+            return result.first()
         except SQLAlchemyError as e:
             logger.error(f"Error loading {self.model.__name__} with id {id}: {str(e)}")
             raise DatabaseError(

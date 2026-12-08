@@ -1,9 +1,9 @@
 """Append-only audit trail: who changed what, to which record, and when.
 
-Rows are written by the ``audit_capture_row`` trigger on every audited table
-(see ``core/audit``), and by ``record_audit_event`` for things that aren't a
-row change (sign-ins). A BEFORE UPDATE/DELETE/TRUNCATE trigger refuses any
-change to existing rows.
+Rows are written by the ``audit_capture_row`` and ``audit_capture_truncate``
+triggers on every audited table (see ``core/audit``). A BEFORE
+UPDATE/DELETE/TRUNCATE trigger refuses any change to existing rows unless
+``<slug>.audit_off`` is 'on' for the transaction.
 
 There is deliberately no foreign key: a hard-deleted user or record keeps its
 history, and the trigger never waits on a lock in ``users``.

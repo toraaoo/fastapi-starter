@@ -4,8 +4,8 @@ from functools import lru_cache
 from typing import Annotated, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BeforeValidator, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BeforeValidator, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 def parse_comma_separated(v):
@@ -204,6 +204,44 @@ class RateLimitSettings(BaseSettings):
     )
 
 
+class MailSettings(BaseSettings):
+    """Outgoing email (core/mail).
+
+    Mail goes over SMTP when ``smtp_host`` is set; otherwise it is only
+    logged (development). ``smtp_ssl`` uses implicit TLS (usually port 465)
+    and takes precedence over ``smtp_starttls`` (usually port 587).
+    """
+
+    smtp_host: str = Field(
+        default="", description="SMTP server host; empty logs mail instead"
+    )
+    smtp_port: int = Field(default=587, gt=0, lt=65536, description="SMTP port")
+    smtp_username: str = Field(
+        default="", description="SMTP login user; empty skips login"
+    )
+    smtp_password: SecretStr = Field(
+        default=SecretStr(""), description="SMTP login password"
+    )
+    smtp_starttls: bool = Field(
+        default=True, description="Upgrade the connection with STARTTLS"
+    )
+    smtp_ssl: bool = Field(
+        default=False, description="Connect with implicit TLS (SMTPS)"
+    )
+    sender: str = Field(
+        default="no-reply@localhost",
+        description="From address, e.g. 'App <no-reply@example.com>'",
+    )
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="MAIL_",
+        env_ignore_empty=True,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
 class Settings(BaseSettings):
     database: DatabaseSettings = DatabaseSettings()  # type: ignore
     app: AppSettings = AppSettings()  # type: ignore
@@ -211,6 +249,9 @@ class Settings(BaseSettings):
     rate_limit: RateLimitSettings = RateLimitSettings()  # type: ignore
     web_push: WebPushSettings = WebPushSettings()  # type: ignore
     audit: AuditSettings = AuditSettings()  # type: ignore
+    # NoDecode + _ignore_env_mail: Unix shells export MAIL (the mail spool
+    # path), which would otherwise be parsed as JSON for this field.
+    mail: Annotated[MailSettings, NoDecode] = MailSettings()  # type: ignore
 
     environment: Environment = Field(
         default=Environment.DEVELOPMENT, description="The application environment"
@@ -233,6 +274,13 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("mail", mode="before")
+    @classmethod
+    def _ignore_env_mail(cls, v):
+        # Configure mail with MAIL_* variables; a raw MAIL string is the
+        # shell's spool path, not settings.
+        return MailSettings() if isinstance(v, str) else v
 
     @property
     def is_production(self) -> bool:

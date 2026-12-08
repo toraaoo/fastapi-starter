@@ -2,9 +2,10 @@
 
 The migration that created ``audit_capture_row`` attached it to the tables of
 its day. ``ensure_audit_triggers`` runs after every Alembic upgrade (see
-``migrations/env.py``): it re-applies the functions in ``sql.py`` and attaches
+``migrations/env.py``) and every ``database push``: it re-applies the functions in ``sql.py`` and attaches
 the triggers to any audited table that has since been added, so a new model is
-audited without anyone remembering to.
+audited without anyone remembering to. It also attaches the append-only guard
+to ``audit_logs`` itself (``GUARD_FUNCTION`` in ``sql.py``).
 """
 
 from typing import List, Set
@@ -12,7 +13,12 @@ from typing import List, Set
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from .sql import FUNCTIONS
+from .sql import (
+    FUNCTIONS,
+    GUARD_TRIGGER_FUNCTION,
+    GUARD_TRIGGER_NAME,
+    GUARD_TRUNCATE_TRIGGER_NAME,
+)
 from .tables import (
     TRIGGER_FUNCTION,
     TRIGGER_NAME,
@@ -63,9 +69,39 @@ def missing_audit_triggers(
     ]
 
 
+def _ensure_append_only_guard(connection: Connection) -> bool:
+    """Attach the append-only triggers to ``audit_logs`` where missing.
+
+    :return: Whether a trigger was attached.
+    """
+    attached = False
+    if "audit_logs" not in _tables_with_trigger(connection, GUARD_TRIGGER_NAME):
+        connection.execute(
+            text(
+                f"CREATE TRIGGER {GUARD_TRIGGER_NAME} BEFORE UPDATE OR DELETE "
+                f"ON audit_logs FOR EACH ROW "
+                f"EXECUTE FUNCTION {GUARD_TRIGGER_FUNCTION}()"
+            )
+        )
+        attached = True
+    if "audit_logs" not in _tables_with_trigger(
+        connection, GUARD_TRUNCATE_TRIGGER_NAME
+    ):
+        connection.execute(
+            text(
+                f"CREATE TRIGGER {GUARD_TRUNCATE_TRIGGER_NAME} BEFORE TRUNCATE "
+                f"ON audit_logs FOR EACH STATEMENT "
+                f"EXECUTE FUNCTION {GUARD_TRIGGER_FUNCTION}()"
+            )
+        )
+        attached = True
+    return attached
+
+
 def ensure_audit_triggers(connection: Connection, model_tables) -> List[str]:
     """Re-apply the trigger functions, then attach the row and TRUNCATE
-    triggers where missing. No-op before the audit migration has run (or
+    triggers where missing, and the append-only guard on ``audit_logs``.
+    No-op before the audit migration has run (or
     after it was downgraded). Triggers are only added: a changed PARENTS entry
     or a newly excluded table needs a migration.
 
@@ -79,7 +115,7 @@ def ensure_audit_triggers(connection: Connection, model_tables) -> List[str]:
     for function_sql in FUNCTIONS:
         connection.execute(text(function_sql))
 
-    attached = []
+    attached = ["audit_logs"] if _ensure_append_only_guard(connection) else []
     # Names come from the model metadata and core/audit/tables.py, never
     # from input.
     for table in missing_audit_triggers(connection, model_tables):

@@ -1,12 +1,19 @@
 """The audit trigger functions, kept current by ``ensure_audit_triggers``.
 
-``ensure_audit_triggers`` (run by ``migrations/env.py`` after every upgrade)
-applies these with CREATE OR REPLACE once the ``audit_logs`` table exists, so a
-change made here reaches every database on its next ``migrate push`` without a
+``ensure_audit_triggers`` (run by ``migrations/env.py`` after every upgrade and
+by ``database push``) applies these with CREATE OR REPLACE once the ``audit_logs`` table exists, so a
+change made here reaches every database on its next ``database push`` without a
 new migration.
 
 The setting names come from ``APP_SLUG`` (see ``context.py``); changing the
-slug takes effect on the database at the next ``migrate push``.
+slug takes effect on the database at the next ``database push``.
+
+``GUARD_FUNCTION`` keeps ``audit_logs`` append-only: its BEFORE UPDATE/DELETE
+and BEFORE TRUNCATE triggers raise unless ``<slug>.audit_off`` is 'on' for the
+transaction (``SELECT set_config('<slug>.audit_off', 'on', true)``), so clearing
+the log has to be deliberate. A rollback is not a DELETE and is unaffected. The
+table owner can still drop or disable the triggers: this stops accidents, not
+a superuser.
 """
 
 from .context import OFF_SETTING_NAME, SETTING_NAME
@@ -202,6 +209,34 @@ END;
 $fn$;
 """
 
+GUARD_FUNCTION = r"""
+CREATE OR REPLACE FUNCTION audit_logs_append_only() RETURNS trigger
+LANGUAGE plpgsql
+AS $fn$
+BEGIN
+    IF current_setting('__AUDIT_OFF__', true) = 'on' THEN
+        -- A BEFORE row trigger returning NULL would skip the row silently.
+        IF TG_LEVEL = 'STATEMENT' THEN
+            RETURN NULL;
+        ELSIF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION '% on audit_logs refused: the audit log is append-only', TG_OP
+        USING ERRCODE = 'insufficient_privilege',
+              HINT = 'To clear it on purpose, first run '
+                     'SELECT set_config(''__AUDIT_OFF__'', ''on'', true) '
+                     'in the same transaction.';
+END;
+$fn$;
+"""
+
+# The append-only triggers on audit_logs (see GUARD_FUNCTION).
+GUARD_TRIGGER_FUNCTION = "audit_logs_append_only"
+GUARD_TRIGGER_NAME = "audit_logs_append_only"
+GUARD_TRUNCATE_TRIGGER_NAME = "audit_logs_no_truncate"
+
 
 def _render(sql: str) -> str:
     return sql.replace("__AUDIT_OFF__", OFF_SETTING_NAME).replace(
@@ -210,5 +245,6 @@ def _render(sql: str) -> str:
 
 
 FUNCTIONS = tuple(
-    _render(sql) for sql in (ROW_JSONB_FUNCTION, CAPTURE_FUNCTION, TRUNCATE_FUNCTION)
+    _render(sql)
+    for sql in (ROW_JSONB_FUNCTION, CAPTURE_FUNCTION, TRUNCATE_FUNCTION, GUARD_FUNCTION)
 )

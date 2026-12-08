@@ -10,6 +10,7 @@ from .core.audit.request import AuditContextMiddleware
 from .core.database import db_manager
 from .core.exceptions import setup_exception_handlers
 from .core.logging import logger
+from .core.mail import setup_mail
 from .core.middlewares import (
     setup_rate_limiting,
     setup_logging_middleware,
@@ -67,6 +68,10 @@ def create_app():
     @app.get("/")
     async def root():
         return {"message": f"{settings.app.name} is running"}
+
+    # Outgoing mail (core/mail): SMTP when MAIL_SMTP_HOST is set, else logged.
+    # Pass mailer= to swap it.
+    setup_mail(app)
 
     app.include_router(FileRouter("routes", relative_to=__file__))
 

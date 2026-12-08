@@ -6,6 +6,7 @@ from alembic.config import Config
 
 from ..utils.database import (
     apply_schema_changes,
+    attach_audit_triggers,
     check_database_exists,
     create_async_engine,
     create_database,
@@ -100,6 +101,14 @@ def reset_database(
         logger.info("Seed step not yet implemented; skipping")
 
 
+def _apply_schema(connection, target_metadata, logger: Logger) -> None:
+    """Apply the schema diff, then attach the audit triggers in the same
+    transaction (like ``migrations/env.py`` after an upgrade). The triggers are
+    ensured even when there is no diff, so an existing database gets them."""
+    apply_schema_changes(connection, target_metadata, logger=logger)
+    attach_audit_triggers(connection, target_metadata, logger=logger)
+
+
 def push_schema(
     *,
     force_reset: bool,
@@ -166,8 +175,8 @@ def push_schema(
                     with status_step("Creating schema", success="Schema created"):
                         async with engine.begin() as connection:
                             await connection.run_sync(
-                                lambda conn: apply_schema_changes(
-                                    conn, target_metadata, logger=logger
+                                lambda conn: _apply_schema(
+                                    conn, target_metadata, logger
                                 )
                             )
                     return True
@@ -191,9 +200,7 @@ def push_schema(
                 with status_step("Pushing schema to database", success="Schema pushed"):
                     async with engine.begin() as connection:
                         await connection.run_sync(
-                            lambda conn: apply_schema_changes(
-                                conn, target_metadata, logger=logger
-                            )
+                            lambda conn: _apply_schema(conn, target_metadata, logger)
                         )
 
                 if destructive_changes:
@@ -215,7 +222,7 @@ def push_schema(
 
             with status_step("Creating schema", success="Schema created"):
                 with engine.begin() as connection:
-                    apply_schema_changes(connection, target_metadata, logger=logger)
+                    _apply_schema(connection, target_metadata, logger)
             return True
 
         with engine.connect() as connection:
@@ -236,7 +243,7 @@ def push_schema(
         # Apply schema changes
         with status_step("Pushing schema to database", success="Schema pushed"):
             with engine.begin() as connection:
-                apply_schema_changes(connection, target_metadata, logger=logger)
+                _apply_schema(connection, target_metadata, logger)
 
         if destructive_changes:
             logger.warning("Applied changes that may have caused data loss")
